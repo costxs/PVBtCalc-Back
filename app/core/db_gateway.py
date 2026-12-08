@@ -303,6 +303,52 @@ def list_users(limit: int = 20000) -> list[dict]:
     ]
 
 
+# --- gestao de administradores -------------------------------------------------------
+
+def _forget_user(user_id: str) -> None:
+    """Tira a conta do cache: mudanca de permissao vale na proxima requisicao."""
+    with _cache_lock:
+        for key in [k for k, (_, u) in _cache.items() if u.get("id") == user_id]:
+            del _cache[key]
+
+
+def list_admins() -> list[dict]:
+    rows = _query(
+        f"""SELECT u.id::text AS user_id, u.email, {_name_sql(_cols())} AS name
+            FROM public.admins a JOIN auth.users u ON u.id::text = a.user_id::text
+            ORDER BY lower(u.email)"""
+    )
+    return [
+        {"user_id": r["user_id"], "email": r.get("email") or "", "name": r.get("name") or r.get("email") or ""}
+        for r in rows
+    ]
+
+
+def add_admin(email: str) -> dict:
+    """Torna admin a conta com este e-mail (ela precisa ja estar cadastrada)."""
+    row = _query(
+        f"SELECT id::text AS id, email, {_name_sql(_cols())} AS name FROM auth.users WHERE lower(email) = lower(%s) LIMIT 1",
+        (email,), fetch="one",
+    )
+    if row is None:
+        raise GatewayError(404, "admin.err_user_not_found")
+    _query(
+        """INSERT INTO public.admins (user_id)
+           SELECT u.id FROM auth.users u
+           WHERE u.id::text = %s AND NOT EXISTS (SELECT 1 FROM public.admins a WHERE a.user_id::text = %s)""",
+        (row["id"], row["id"]), fetch="none",
+    )
+    _forget_user(row["id"])
+    return _profile(row)
+
+
+def remove_admin(user_id: str, current_user_id: str) -> None:
+    if user_id == current_user_id:
+        raise GatewayError(400, "admin.err_remove_self")
+    _query("DELETE FROM public.admins WHERE user_id::text = %s", (user_id,), fetch="none")
+    _forget_user(user_id)
+
+
 # --- tour guiado (onboarding) --------------------------------------------------------
 
 TOUR_TRACKS = ("linear", "radial", "export")
