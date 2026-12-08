@@ -155,3 +155,28 @@ def test_onboarding_existing_users_skip_tour_new_users_see_it(client):
     assert client.patch("/me/onboarding", headers=h, json={"track": "outra"}).status_code == 422
     after = client.get("/me/onboarding", headers=h).json()
     assert after["linear"] and after["radial"] is None and after["export"] is None
+
+
+def test_admin_manages_admins_and_bootstrap(client, monkeypatch):
+    from app.core import config
+    token = _login(client, "admin@lcpetro.com", PASSWORD).json()["access_token"]
+    client.cookies.clear()
+    h = {"Authorization": f"Bearer {token}"}
+    assert client.post("/admin/admins", headers=h, json={"email": "naoexiste@lcpetro.com"}).json()["detail"] == "admin.err_user_not_found"
+    assert client.post("/admin/admins", headers=h, json={"email": "USER@lcpetro.com"}).status_code == 200
+    assert client.post("/admin/admins", headers=h, json={"email": "user@lcpetro.com"}).status_code == 200  # idempotente
+    assert {a["user_id"] for a in client.get("/admin/admins", headers=h).json()["admins"]} >= {ADMIN_ID, USER_ID}
+    utoken = _login(client, "user@lcpetro.com", PASSWORD).json()["access_token"]
+    client.cookies.clear()
+    uh = {"Authorization": f"Bearer {utoken}"}
+    assert client.get("/admin/overview", headers=uh).status_code == 200
+    assert client.delete(f"/admin/admins/{USER_ID}", headers=uh).json()["detail"] == "admin.err_remove_self"
+    assert client.delete(f"/admin/admins/{USER_ID}", headers=h).status_code == 204
+    assert client.get("/admin/overview", headers=uh).status_code == 403
+    # conta fixa: vira admin ao cadastrar e nao pode ser removida
+    monkeypatch.setattr(config, "BOOTSTRAP_ADMINS", frozenset({"fixo@lcpetro.com"}))
+    r = client.post("/auth/register", json={"name": "Fixo", "email": "fixo@lcpetro.com", "password": "abcdef"})
+    client.cookies.clear()
+    assert r.json()["session"]["user"]["is_admin"] is True
+    fixed_id = r.json()["session"]["user"]["id"]
+    assert client.delete(f"/admin/admins/{fixed_id}", headers=h).json()["detail"] == "admin.err_remove_fixed"

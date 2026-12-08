@@ -126,11 +126,11 @@ def _cols() -> frozenset[str]:
     return _users_cols
 
 
-def _name_sql(cols: frozenset[str]) -> str:
+def _name_sql(cols: frozenset[str], alias: str = "") -> str:
     for meta in ("raw_user_meta_data", "user_metadata"):
         if meta in cols:
-            return f"({meta}::jsonb ->> 'name')"
-    return "name::text" if "name" in cols else "NULL::text"
+            return f"({alias}{meta}::jsonb ->> 'name')"
+    return f"{alias}name::text" if "name" in cols else "NULL::text"
 
 
 def _opt(col: str, cols: frozenset[str], cast: str = "timestamptz") -> str:
@@ -146,6 +146,35 @@ def is_admin(user_id: str) -> bool:
     except GatewayError:
         return False
     return row is not None
+
+
+def _grant_admin(user_id: str) -> None:
+    # NOT EXISTS em vez de ON CONFLICT: a copia de public.admins pode nao ter PK.
+    _query(
+        """INSERT INTO public.admins (user_id)
+           SELECT %s::uuid WHERE NOT EXISTS (SELECT 1 FROM public.admins WHERE user_id::text = %s)""",
+        (user_id, user_id), fetch="none",
+    )
+
+
+def _ensure_bootstrap(row: dict) -> None:
+    """Conta listada em config.BOOTSTRAP_ADMINS vira admin ao entrar/cadastrar."""
+    if (row.get("email") or "").lower() in config.BOOTSTRAP_ADMINS:
+        try:
+            _grant_admin(row["id"])
+        except GatewayError:
+            pass  # nao impede o login
+
+
+def ensure_bootstrap_admins() -> None:
+    if not config.BOOTSTRAP_ADMINS:
+        return
+    rows = _query(
+        "SELECT id::text AS id, email FROM auth.users WHERE lower(email) = ANY(%s)",
+        (list(config.BOOTSTRAP_ADMINS),),
+    )
+    for row in rows:
+        _grant_admin(row["id"])
 
 
 def _profile(row: dict) -> dict:
@@ -200,6 +229,7 @@ def sign_up(email: str, password: str, name: str) -> dict:
         f"INSERT INTO auth.users ({names}) VALUES ({values}) RETURNING id::text AS id, email, {_name_sql(cols)} AS name",
         params, fetch="one",
     )
+    _ensure_bootstrap(row)
     return {"confirm_email": False, "session": _session(_profile(row))}
 
 
@@ -220,6 +250,7 @@ def sign_in(email: str, password: str) -> dict:
             _query("UPDATE auth.users SET last_sign_in_at = now() WHERE id::text = %s", (row["id"],), fetch="none")
         except GatewayError:
             pass  # so informativo: nao impede o login
+    _ensure_bootstrap(row)
     return _session(_profile(row))
 
 
@@ -301,6 +332,47 @@ def list_users(limit: int = 20000) -> list[dict]:
         }
         for r in rows
     ]
+
+
+def list_admins() -> list[dict]:
+    cols = _cols()
+    rows = _query(
+        f"""SELECT a.user_id::text AS user_id, u.email, {_name_sql(cols, "u.")} AS name
+            FROM public.admins a LEFT JOIN auth.users u ON u.id::text = a.user_id::text
+            ORDER BY u.email"""
+    )
+    return [
+        {
+            "user_id": r["user_id"], "email": r.get("email") or "",
+            "name": r.get("name") or r.get("email") or "",
+            "fixed": (r.get("email") or "").lower() in config.BOOTSTRAP_ADMINS,
+        }
+        for r in rows
+    ]
+
+
+def add_admin(email: str) -> dict:
+    row = _query(
+        "SELECT id::text AS id, email FROM auth.users WHERE lower(email) = lower(%s) LIMIT 1",
+        (email.strip(),), fetch="one",
+    )
+    if row is None:
+        raise GatewayError(404, "admin.err_user_not_found")
+    _grant_admin(row["id"])
+    with _cache_lock:
+        _cache.clear()  # o is_admin em cache muda
+    return {"user_id": row["id"], "email": row["email"]}
+
+
+def remove_admin(user_id: str, by_user_id: str) -> None:
+    if user_id == by_user_id:
+        raise GatewayError(400, "admin.err_remove_self")
+    row = _query("SELECT email FROM auth.users WHERE id::text = %s", (user_id,), fetch="one")
+    if row and (row.get("email") or "").lower() in config.BOOTSTRAP_ADMINS:
+        raise GatewayError(400, "admin.err_remove_fixed")
+    _query("DELETE FROM public.admins WHERE user_id::text = %s", (user_id,), fetch="none")
+    with _cache_lock:
+        _cache.clear()
 
 
 # --- tour guiado (onboarding) --------------------------------------------------------

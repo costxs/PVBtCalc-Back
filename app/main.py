@@ -18,6 +18,7 @@ async def lifespan(_app):
             # cria a tabela do tour ja no deploy: quem existe agora nao ve o tour sozinho
             db_gateway.ensure_onboarding_table()
             simulations_store.ensure_table()
+            db_gateway.ensure_bootstrap_admins()
         except db_gateway.GatewayError:
             print("AVISO: nao foi possivel preparar as tabelas do app agora; tento de novo no primeiro acesso")
     yield

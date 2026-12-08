@@ -10,6 +10,10 @@ def _csv(name: str, default: str) -> list[str]:
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 DB_POOL_MAX = int(os.environ.get("DB_POOL_MAX", "5"))
 
+# Contas sempre administradoras: entram em public.admins no startup e no login/cadastro,
+# e nao podem ser removidas pelo painel. Os demais admins sao geridos no painel.
+BOOTSTRAP_ADMINS = frozenset(e.lower() for e in _csv("BOOTSTRAP_ADMINS", "pedroaum@ufpa.br"))
+
 # Chave que assina os tokens e o cookie de sessao. Trocar a chave desloga todos.
 SECRET_KEY = os.environ.get("SECRET_KEY", "")
 ACCESS_TOKEN_TTL = int(os.environ.get("ACCESS_TOKEN_TTL", "3600"))  # segundos
